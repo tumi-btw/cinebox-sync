@@ -1,0 +1,45 @@
+name: sync
+on:
+  schedule:
+    - cron: "*/15 * * * *"        # GitHub may delay this by a few minutes
+  workflow_dispatch:
+concurrency:
+  group: cinebox-sync
+  cancel-in-progress: false
+permissions:
+  contents: write                  # only used for the monthly heartbeat below
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -r requirements.txt
+      - run: python run_sync.py
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          CHANNEL: ${{ secrets.CHANNEL }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_CHAT: ${{ secrets.ADMIN_CHAT }}
+          GH_REPO: ${{ secrets.GH_REPO }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          STORAGE: ${{ secrets.STORAGE }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_KEY: ${{ secrets.S3_KEY }}
+          S3_SECRET: ${{ secrets.S3_SECRET }}
+          START_ID: ${{ secrets.START_ID }}
+      - name: Heartbeat (GitHub pauses idle scheduled workflows after 60 days)
+        run: |
+          if [ "$(date +%d)" = "01" ]; then
+            date +%F > heartbeat.txt
+            git config user.name "cinebox-sync"; git config user.email "sync@users.noreply.github.com"
+            git add heartbeat.txt; git commit -m "heartbeat" || true; git push || true
+          fi

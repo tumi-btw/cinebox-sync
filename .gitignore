@@ -1,0 +1,6 @@
+__pycache__/
+work/
+_w/
+out/
+*.session
+.env
