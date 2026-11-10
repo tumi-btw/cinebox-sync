@@ -5,17 +5,38 @@ import os
 from core.pipeline import Post
 
 
+def patch_peer_ranges(utils):
+    """Old Pyrogram releases reject every channel id above 2^31 ("Peer id invalid"), which is any channel created
+    in recent years. Widen the accepted ranges (a no-op on current forks that already do this)."""
+    if getattr(utils, "MIN_CHANNEL_ID", 0) > -1007852516352:
+        utils.MIN_CHANNEL_ID = -1007852516352
+    if getattr(utils, "MIN_CHAT_ID", 0) > -999999999999:
+        utils.MIN_CHAT_ID = -999999999999
+    if getattr(utils, "MAX_USER_ID", 0) < 999999999999:
+        utils.MAX_USER_ID = 999999999999
+
+
 class TelegramSource:
     def __init__(self, s):
-        from pyrogram import Client
+        from pyrogram import Client, utils
+        patch_peer_ranges(utils)
         self.s = s
         self.c = Client("cinebox-sync", api_id=s.api_id, api_hash=s.api_hash, session_string=s.session, in_memory=True)
         self.chat = None
 
     async def __aenter__(self):
         await self.c.start()
+        await self._warm()
         self.chat = await self.c.get_chat(self.s.channel)
         return self
+
+    async def _warm(self):
+        """A fresh session knows no chats yet; walking the dialog list teaches it the channel's access hash."""
+        want = self.s.channel
+        async for d in self.c.get_dialogs():
+            c = d.chat
+            if c.id == want or (isinstance(want, str) and c.username and f"@{c.username}".lower() == want.lower()):
+                return
 
     async def __aexit__(self, *a):
         await self.c.stop()

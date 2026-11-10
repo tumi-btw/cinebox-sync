@@ -37,7 +37,7 @@ Only `sources/` knows Telegram, only `core/storage.py` knows the video host. Eve
 | Secret | What |
 |---|---|
 | `API_ID`, `API_HASH` | from my.telegram.org |
-| `TG_SESSION` | Pyrogram string session of a **spare** account that is a member of the channel |
+| `TG_SESSION` | Pyrogram/Pyrofork string session of a **spare** account that is a member of the channel |
 | `CHANNEL` | channel id (`-100...`) or `@username` |
 | `GH_REPO` | e.g. `tumi-btw/Btw` (the app repo) |
 | `GH_TOKEN` | fine-grained token, Contents read/write on that repo only |

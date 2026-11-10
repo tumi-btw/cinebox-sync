@@ -57,6 +57,19 @@ class Source:
         return [p for p in self.posts if p.id > since][:limit]
 
 
+class PeerRanges(unittest.TestCase):
+    def test_old_pyrogram_ranges_are_widened(self):
+        from types import SimpleNamespace as NS
+        from sources.telegram_source import patch_peer_ranges
+        u = NS(MIN_CHANNEL_ID=-1002147483647, MIN_CHAT_ID=-2147483647, MAX_USER_ID=2147483647)
+        patch_peer_ranges(u)
+        self.assertLess(u.MIN_CHANNEL_ID, -1003954409005)
+        self.assertGreater(u.MAX_USER_ID, 5000000000)
+        new = NS(MIN_CHANNEL_ID=-1007852516352, MIN_CHAT_ID=-999999999999, MAX_USER_ID=999999999999)
+        patch_peer_ranges(new)                                    # modern values stay as they are
+        self.assertEqual(new.MIN_CHANNEL_ID, -1007852516352)
+
+
 class Parser(unittest.TestCase):
     def test_poster(self):
         d = parse_poster("Crimson Skyline | Movie | Action | 2025\ndesc: A test\nhindi: क्रिमसन\nlang: hindi\nfeatured: yes")

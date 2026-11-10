@@ -1,5 +1,5 @@
-pyrogram==2.0.106
-tgcrypto
+pyrofork==2.3.69
+tgcrypto-pyrofork
 requests
 boto3
 pillow
