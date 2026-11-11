@@ -1,5 +1,11 @@
 """Applies small, idempotent operations to the app's data.json structure (the same shape the CineBox app reads)."""
+import copy
+import re
 import time
+
+
+def _qn(label):
+    return int(re.sub(r"\D", "", label or "") or 0)
 
 
 def now_ms():
@@ -9,8 +15,8 @@ def now_ms():
 class Catalog:
     def __init__(self, data=None):
         data = data or {}
-        self.items = list(data.get("items", []))
-        self.extra = {k: v for k, v in data.items() if k != "items"}
+        self.items = copy.deepcopy(list(data.get("items", [])))
+        self.extra = copy.deepcopy({k: v for k, v in data.items() if k != "items"})
 
     def get(self, id_):
         return next((i for i in self.items if i.get("id") == id_), None)
@@ -50,22 +56,56 @@ class Catalog:
         if ts - it.get("added", ts) > 6 * 3600 * 1000:       # "Updated on CineBox" only for older titles
             it["upd"] = ts
 
+    @staticmethod
+    def _setv(node, key, url, quality):
+        """Store a video url; when the same thing arrives in another quality keep all of them in node['q'] (best one is the default)."""
+        if not url:
+            node.setdefault(key, "")
+            return
+        old, oq = node.get(key), node.get("quality")
+        if quality and old and oq and oq != quality and old != url:
+            q = node.setdefault("q", {oq: old})
+            q[quality] = url
+            best = max(q, key=_qn)
+            node[key], node["quality"] = q[best], best
+        else:
+            node[key] = url
+            if quality:
+                node["quality"] = quality
+                if node.get("q"):
+                    node["q"][quality] = url
+
+    def has_episode(self, id_, season, n, lang):
+        it = self.get(id_) or {}
+        se = next((s for s in it.get("seasons", []) if s["n"] == season), None)
+        return bool(se and any(e["n"] == n and e.get("lang", "") == lang for e in se["episodes"]))
+
+    def has_version(self, id_, lang):
+        it = self.get(id_) or {}
+        main = ("lang" in it or it.get("src")) and it.get("lang", "") == lang
+        return bool(main or any(a.get("lang", "") == lang for a in it.get("alts", [])))
+
     def _movie(self, o):
         it = self.get(o["id"])
         if not it:
             return None
         lang = o.get("lang", "")
-        ver = {k: o[k] for k in ("url", "tg") if o.get(k)}
         if ("lang" not in it and not it.get("src")) or it.get("lang", "") == lang:      # main version
             it["lang"] = lang
-            if ver.get("url"):
-                it["src"] = ver["url"]
-            if ver.get("tg"):
-                it["tg"] = ver["tg"]
+            self._setv(it, "src", o.get("url", ""), o.get("quality", ""))
+            if o.get("tg"):
+                it["tg"] = o["tg"]
         else:                                                                           # another language
-            alts = [a for a in it.get("alts", []) if a.get("lang", "") != lang]
-            alts.append({"lang": lang, **{("url" if k == "url" else "tg"): v for k, v in ver.items()}})
-            it["alts"] = alts
+            alts = it.setdefault("alts", [])
+            a = next((x for x in alts if x.get("lang", "") == lang), None)
+            if a is None:
+                a = {"lang": lang}
+                alts.append(a)
+            self._setv(a, "url", o.get("url", ""), o.get("quality", ""))
+            if o.get("tg"):
+                a["tg"] = o["tg"]
+            for k in [k for k in ("url",) if a.get(k) == ""]:
+                a.pop(k)
         self._touch(it, o["ts"])
         return it
 
@@ -84,7 +124,7 @@ class Catalog:
         if not ep:
             ep = {"n": o["episode"]}
             se["episodes"].append(ep)
-        ep["url"] = o.get("url", "")
+        self._setv(ep, "url", o.get("url", ""), o.get("quality", ""))
         if lang:
             ep["lang"] = lang
         if o.get("tg"):

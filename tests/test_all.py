@@ -20,8 +20,9 @@ class FakeGH:
 
     def update_json(self, path, fn, msg):
         cur = self.read_json(path)
+        snap = json.dumps(cur, sort_keys=True)
         new = fn(cur)
-        if new is None or new == cur:
+        if new is None or json.dumps(new, sort_keys=True) == snap:
             return cur
         self.files[path] = json.dumps(new, ensure_ascii=False).encode()
         return new
@@ -68,6 +69,14 @@ class PeerRanges(unittest.TestCase):
         new = NS(MIN_CHANNEL_ID=-1007852516352, MIN_CHAT_ID=-999999999999, MAX_USER_ID=999999999999)
         patch_peer_ranges(new)                                    # modern values stay as they are
         self.assertEqual(new.MIN_CHANNEL_ID, -1007852516352)
+
+
+class QualityParse(unittest.TestCase):
+    def test_quality_token(self):
+        self.assertEqual(parse_video("", "Harbor.Lights.S01E03.720p.mkv")["quality"], "720p")
+        self.assertEqual(parse_video("1080P Hindi", "x.mkv")["quality"], "1080p")
+        self.assertEqual(parse_video("", "Movie.2160p10bit.mkv")["quality"], "")
+        self.assertEqual(parse_video("", "S01E05.mkv")["quality"], "")
 
 
 class Parser(unittest.TestCase):
@@ -132,6 +141,17 @@ class MediaTests(unittest.TestCase):
         shutil.rmtree(d)
 
 
+class QualityLabel(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg missing")
+    def test_labels(self):
+        d = tempfile.mkdtemp()
+        for size, want in (("1280x720", "720p"), ("854x480", "480p"), ("1920x800", "1080p"), ("640x360", "360p")):
+            p = os.path.join(d, size + ".mp4")
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=d=1:s={size}:r=5", "-pix_fmt", "yuv420p", p], check=True)
+            self.assertEqual(media.quality_label(p), want, size)
+        shutil.rmtree(d)
+
+
 class PipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -175,6 +195,43 @@ class PipelineTests(unittest.TestCase):
         del self.gh.files["sync-state.json"]
         asyncio.run(self.pipe.run(Source(self.posts())))
         self.assertEqual(self.gh.read_json("data.json"), data)
+
+    def _titles(self):
+        return {i["id"]: i for i in self.gh.read_json("data.json")["items"]}
+
+    def test_quality_events_and_replay(self):
+        batch1 = [photo(1, "Harbor Lights | series | Drama | 2024\nlang: Hindi"), video(2, "Harbor.Lights.S01E01.720p.mkv"), video(3, "Harbor.Lights.S01E01.480p.mkv")]
+        asyncio.run(self.pipe.run(Source(batch1)))
+        ep = self._titles()["harbor-lights"]["seasons"][0]["episodes"][0]
+        self.assertEqual((ep["quality"], ep["q"]), ("720p", {"720p": "series/harbor-lights/S01E001-hindi-720p.mp4", "480p": "series/harbor-lights/S01E001-hindi-480p.mp4"}))
+        self.assertEqual(ep["url"], ep["q"]["720p"])
+        ev = self.gh.read_json("notices.json")["items"]
+        self.assertEqual([(e["type"], e["item"]) for e in ev], [("title", "harbor-lights")])            # no episode spam for a brand-new title
+        batch2 = [video(4, "Harbor.Lights.S01E02.mkv"), video(5, "Harbor.Lights.S01E03.mkv"), photo(6, "Crimson | movie | Action | 2025\nlang: Hindi"),
+                  video(7, "Crimson.Hindi.mkv"), video(8, "Crimson.English.1080p.mkv")]
+        asyncio.run(self.pipe.run(Source(batch1 + batch2)))
+        ev = {e["id"]: e for e in self.gh.read_json("notices.json")["items"]}
+        kinds = sorted((e["type"], e["item"], e.get("count")) for e in ev.values())
+        self.assertEqual(kinds, [("episodes", "harbor-lights", 2), ("title", "crimson", None), ("title", "harbor-lights", None)])
+        e2 = [e for e in ev.values() if e["type"] == "episodes"][0]
+        self.assertEqual((e2["s"], e2["from"], e2["to"], e2["lang"]), (1, 2, 3, "Hindi"))
+        asyncio.run(self.pipe.run(Source(batch1 + batch2 + [video(9, "Crimson.Tamil.mkv")])))
+        self.assertIn(("language", "crimson"), [(e["type"], e["item"]) for e in self.gh.read_json("notices.json")["items"]])
+        crimson = self._titles()["crimson"]
+        self.assertEqual((crimson["lang"], crimson["alts"][0]["lang"], crimson["alts"][0]["quality"]), ("Hindi", "English", "1080p"))
+        # state lost + full replay: catalog and notices must stay identical
+        data, notes = self.gh.read_json("data.json"), self.gh.read_json("notices.json")
+        del self.gh.files["sync-state.json"]
+        asyncio.run(self.pipe.run(Source(batch1 + batch2 + [video(9, "Crimson.Tamil.mkv")])))
+        self.assertEqual((self.gh.read_json("data.json"), self.gh.read_json("notices.json")), (data, notes))
+
+    def test_new_episode_for_existing_title_is_saved(self):
+        asyncio.run(self.pipe.run(Source([photo(1, "Harbor Lights | series | Drama | 2024\nlang: Hindi"), video(2, "Harbor.Lights.S01E01.mkv")])))
+        posts = [photo(1, "x"), video(2, "x.mkv"), video(3, "Harbor.Lights.S01E02.mkv"), video(4, "Crimson.mkv")]
+        asyncio.run(self.pipe.run(Source(posts)))
+        eps = self._titles()["harbor-lights"]["seasons"][0]["episodes"]
+        self.assertEqual([e["n"] for e in eps], [1, 2])
+        self.assertIn("episodes", [e["type"] for e in self.gh.read_json("notices.json")["items"]])
 
     def test_failure_is_retried_then_skipped(self):
         calls = {"n": 0}

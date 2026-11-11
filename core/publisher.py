@@ -47,8 +47,9 @@ class GitHub:
         for _ in range(4):
             raw, sha = self.get(path)
             cur = json.loads(raw) if raw else None
+            snap = json.dumps(cur, sort_keys=True, ensure_ascii=False)
             new = fn(cur)
-            if new is None or new == cur:
+            if new is None or json.dumps(new, sort_keys=True, ensure_ascii=False) == snap:
                 return cur
             try:
                 self.put(path, json.dumps(new, ensure_ascii=False, indent=1).encode(), msg, sha)

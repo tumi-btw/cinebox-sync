@@ -7,6 +7,7 @@ LANGS = ["Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali
 TYPES = {"movie": "movie", "film": "movie", "series": "series", "show": "series", "tv": "series", "anime": "anime"}
 SE_RX = re.compile(r"(?<![a-z0-9])s(?:eason)?[ ._-]?(\d{1,2})[ ._-]*(?:e|ep|episode)[ ._-]?(\d{1,4})(?![0-9])", re.I)
 X_RX = re.compile(r"(?<![0-9])(\d{1,2})x(\d{2,4})(?![0-9])", re.I)
+Q_RX = re.compile(r"(?<![0-9])(2160|1440|1080|720|576|480|360|240)p(?![a-z0-9])", re.I)
 EP_RX = re.compile(r"(?<![a-z0-9])(?:ep|episode)[ ._-]?(\d{1,4})(?![0-9])", re.I)
 
 
@@ -82,7 +83,8 @@ def parse_video(caption, filename, default_lang=""):
             if re.search(rf"(?<![A-Za-z]){l}(?![A-Za-z])", text, re.I):
                 lang = l
                 break
-    return {"season": season, "episode": ep, "lang": lang, "text": text}
+    q = Q_RX.search(text)
+    return {"season": season, "episode": ep, "lang": lang, "quality": f"{q.group(1)}p" if q else "", "text": text}
 
 
 def match_title(text, candidates):

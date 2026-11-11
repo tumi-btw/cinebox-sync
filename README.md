@@ -30,6 +30,15 @@ Only `sources/` knows Telegram, only `core/storage.py` knows the video host. Eve
    - A new poster starts the next title. A video can also name its title (`Harbor.Lights.S01E06.mkv`).
 3. Wait for the next run (about 15 min). A report arrives from your bot.
 
+## What the app learns from each post
+- **Notifications.** A new title, new episodes (grouped, e.g. "3 new episodes, S2 E22-E24") or a new language
+  are written to `notices.json` automatically. The app shows them in its notification center. A brand-new title
+  never also spams "new episode" notifications, and replays never create duplicates.
+- **Quality.** Put `720p` / `1080p` / `480p` in the file name or caption, or let the bot read it from the real video
+  (when videos are copied to storage). Several qualities of the same episode are merged, the best one is the default and the
+  viewer can switch in the app.
+- **Telegram-only mode** (`STORAGE=none`): episodes carry just the Telegram link, and the app opens that post when tapped.
+
 ## Free setup (GitHub Actions)
 1. Make this folder a **public** repo (unlimited free minutes; secrets are never exposed). A private repo works too, but change the cron to `*/30`.
 2. Repo > Settings > Secrets and variables > Actions. Add:

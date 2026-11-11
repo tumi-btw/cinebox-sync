@@ -13,7 +13,7 @@ from . import media
 from .catalog import Catalog, now_ms
 from .parser import match_title, parse_poster, parse_video, slug
 
-DATA, STATE = "data.json", "sync-state.json"
+DATA, STATE, NOTICES = "data.json", "sync-state.json", "notices.json"
 
 
 class UserError(Exception):
@@ -45,6 +45,14 @@ def apply_ops(cur, ops):
     return c.to_data()
 
 
+def merge_events(cur, events, limit=200):
+    """Adds new notification events to notices.json (ids are deterministic, so replays never duplicate)."""
+    items = (cur or {}).get("items", [])
+    have = {i.get("id") for i in items}
+    fresh = [e for e in events if e["id"] not in have]
+    return {**(cur or {}), "items": (fresh + items)[:limit]} if fresh else None
+
+
 class Pipeline:
     def __init__(self, cfg, gh, storage, reporter, log=print):
         self.cfg, self.gh, self.storage, self.reporter, self.log = cfg, gh, storage, reporter, log
@@ -64,6 +72,7 @@ class Pipeline:
         st = st or self._load_state()
         cat = Catalog(self.gh.read_json(DATA, {"items": []}))        # snapshot, only used to resolve titles inside this batch
         ops, lines, last, ctx = [], [], st["last_id"], st["ctx"]
+        self._created = set()
         for p in posts:
             try:
                 await self._handle(p, cat, ctx, ops, lines)
@@ -81,6 +90,9 @@ class Pipeline:
             st["fails"].pop(str(p.id), None)
         if ops and not self.cfg.dry_run:
             self.gh.update_json(DATA, lambda cur: apply_ops(cur, ops), f"Sync: {len(ops)} update(s) from Telegram")
+        events = self._events(ops, self._created, now_ms())
+        if events and not self.cfg.dry_run:
+            self.gh.update_json(NOTICES, lambda cur: merge_events(cur, events), f"Notify: {len(events)} update(s)")
         st.update(last_id=last, ctx=ctx)
         if not self.cfg.dry_run and posts:
             self.gh.update_json(STATE, lambda cur: st, "Sync state")
@@ -108,7 +120,9 @@ class Pipeline:
             else:
                 self.gh.put_bytes(rel, img, f"Poster: {meta['title']}")
             existed = cat.get(meta["id"]) is not None
-            op = {**meta, "op": "poster", "ts": now_ms(), "img": rel}
+            op = {**meta, "op": "poster", "ts": now_ms(), "img": rel, "pid": p.id}
+            if not existed:
+                self._created.add(meta["id"])
             cat.apply(op)
             ops.append(op)
             ctx["current"], ctx["lang"] = meta["id"], meta.get("lang", "")
@@ -121,33 +135,58 @@ class Pipeline:
                 raise UserError("no title found. Post the poster first: Title | movie/series/anime | genre | year")
             if it["type"] != "movie" and v["episode"] is None:
                 raise UserError(f"episode number missing for {it['title']} (put S01E05 in the caption or file name)")
-            url = await self._store(p, self._key(it, v))
-            base = {"ts": now_ms(), "id": it["id"], "lang": v["lang"], "url": url, "tg": p.link}
+            url, probed = await self._store(p, self._key(it, v))
+            quality = v["quality"] or probed
+            if it["type"] == "movie":
+                new = bool(("lang" in it or it.get("src")) and not cat.has_version(it["id"], v["lang"]))
+            else:
+                new = not cat.has_episode(it["id"], v["season"], v["episode"], v["lang"])
+            base = {"ts": now_ms(), "id": it["id"], "lang": v["lang"], "url": url, "tg": p.link, "quality": quality, "new": new, "pid": p.id}
             if it["type"] == "movie":
                 op, label = {**base, "op": "movie"}, v["lang"] or "main"
             else:
                 op, label = {**base, "op": "episode", "season": v["season"], "episode": v["episode"]}, f"S{v['season']:02d}E{v['episode']:02d} {v['lang']}".strip()
             cat.apply(op)
             ops.append(op)
-            lines.append(f"🎞 {it['title']} {label}: " + ("uploaded" if url else "Telegram link only"))
+            lines.append(f"🎞 {it['title']} {label}{' ' + quality if quality else ''}: " + ("uploaded" if url else "Telegram link only"))
 
     @staticmethod
     def _key(it, v):
+        q = "-" + v["quality"] if v["quality"] else ""
         if it["type"] == "movie":
-            return f"movie/{it['id']}/{slug(v['lang']) or 'main'}.mp4"
+            return f"movie/{it['id']}/{slug(v['lang']) or 'main'}{q}.mp4"
         lang = "-" + slug(v["lang"]) if v["lang"] else ""
-        return f"{it['type']}/{it['id']}/S{v['season']:02d}E{v['episode']:03d}{lang}.mp4"
+        return f"{it['type']}/{it['id']}/S{v['season']:02d}E{v['episode']:03d}{lang}{q}.mp4"
+
+    @staticmethod
+    def _events(ops, created, ts):
+        ev, groups = [], {}
+        for o in ops:
+            if o["op"] == "poster" and o["id"] in created:
+                ev.append({"id": f"title:{o['id']}:{o['pid']}", "type": "title", "ts": ts, "item": o["id"], "kind": o["type"]})
+            elif o["id"] in created or not o.get("new"):
+                continue
+            elif o["op"] == "episode":
+                groups.setdefault((o["id"], o["season"], o.get("lang", "")), []).append(o)
+            elif o["op"] == "movie":
+                ev.append({"id": f"language:{o['id']}:{o.get('lang', '')}:{o['pid']}", "type": "language", "ts": ts, "item": o["id"], "lang": o.get("lang", "")})
+        for (i, s, lang), os_ in groups.items():
+            ns = sorted(x["episode"] for x in os_)
+            ev.append({"id": f"episodes:{i}:{s}:{lang}:{os_[0]['pid']}", "type": "episodes", "ts": ts, "item": i, "count": len(ns), "s": s, "from": ns[0], "to": ns[-1], "lang": lang})
+        return ev
 
     async def _store(self, p, key):
+        """Returns (url, quality_label_from_the_real_file). url is '' when no storage is configured."""
         if not self.storage.enabled:
-            return ""
+            return "", ""
         if await asyncio.to_thread(self.storage.exists, key):
-            return key
+            return key, ""
         d = tempfile.mkdtemp(dir=self.cfg.workdir)
         try:
             src = await p.fetch(d)
             out = await asyncio.to_thread(media.prepare, src, d, self.cfg.transcode)
+            label = await asyncio.to_thread(media.quality_label, out) if self.cfg.transcode != "never" else ""
             await asyncio.to_thread(self.storage.put, key, out)
         finally:
             shutil.rmtree(d, ignore_errors=True)
-        return key
+        return key, label

@@ -38,3 +38,16 @@ def prepare(src, out_dir, mode="auto", timeout=5 * 3600):
                       "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", out]
     subprocess.run(cmd, check=True, timeout=timeout)
     return out
+
+
+def quality_label(path):
+    """720p / 1080p ... from the real picture size (wide cinema crops are measured by width)."""
+    try:
+        v = next(s for s in probe(path)["streams"] if s.get("codec_type") == "video")
+    except Exception:
+        return ""
+    eff = max(v.get("height") or 0, (v.get("width") or 0) * 9 / 16)
+    for std in (2160, 1440, 1080, 720, 576, 480, 360, 240):
+        if eff >= std * 0.95:
+            return f"{std}p"
+    return ""
